@@ -8,11 +8,11 @@
     "network": "Tailscale and SSH"
   },
   "boot_storage": {
-    "name": "SanDisk USB boot drive",
+    "name": "Samsung USB boot drive",
     "role": "boot_storage",
     "connection": "Windows PC for flashing; Raspberry Pi 5 USB port for boot",
     "expected_transport": "usb",
-    "model_contains": "SanDisk",
+    "model_contains": "Samsung",
     "required": true
   },
   "usb_hardware": [

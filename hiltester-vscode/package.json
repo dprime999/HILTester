@@ -1,0 +1,66 @@
+{
+  "name": "hiltester-vscode",
+  "displayName": "HILTester",
+  "description": "Release-first VS Code frontend for interactive HILTester launch.py provisioning, GitHub Actions and cleanup.",
+  "version": "0.3.0",
+  "publisher": "hiltester-local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:hiltester.open"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "hiltester.open",
+        "title": "HILTester: Open Dashboard"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "hiltester",
+          "title": "HILTester",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "hiltester": [
+        {
+          "id": "hiltester.launcher",
+          "name": "Projects & Docs",
+          "type": "webview"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "HILTester",
+      "properties": {
+        "hiltester.backendRoot": {
+          "type": "string",
+          "default": "",
+          "description": "Optional extracted release root; the Select Release control is preferred. Must contain launch.py and release.json."
+        },
+        "hiltester.python": {
+          "type": "string",
+          "default": "python",
+          "description": "Python executable used by commands you configure."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node --check extension.js && node --check media/app.js",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.1"
+  }
+}

@@ -12,3 +12,5 @@ printing connections to gui front end, grep with lsusb
 make a run script that make it so you can start if form the terminal at execution, with the config files as args
 
 -------------------------------------------------------------------------------------------------------------
+
+

@@ -32,3 +32,15 @@ Thumbs.db
 
 #for release
 releases/
+
+# VS Code extension build artifacts
+/hiltester-vscode/node_modules/
+/hiltester-vscode/dist/
+/hiltester-vscode/out/
+/hiltester-vscode/build/
+/hiltester-vscode/*.vsix
+/hiltester-vscode/*.vsixmanifest
+
+# Environment and local settings
+/hiltester-vscode/.env
+/hiltester-vscode/.env.*

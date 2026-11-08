@@ -275,6 +275,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    project = args.project
     repo = parse_repo(args.repo)
     if not IMAGE_RE.fullmatch(args.image):
         raise BackendError("invalid Docker image reference")

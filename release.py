@@ -112,7 +112,7 @@ def make_image(tmp: Path, tag: str, source: str, skip_pull: bool) -> Path:
         raise RuntimeError(f'Expected linux/arm64 image, got {info.get("Os")}/{info.get("Architecture")}')
     invoke('docker', 'tag', source, tag)
     raw = tmp / 'image.tar'
-    invoke('docker', 'save', '--platform', 'linux/arm64', '-o', str(raw), tag)
+    invoke('docker', 'save', '-o', str(raw), tag)
     dest = tmp / 'runner-image.tar.gz'
     print('[release] Compressing Docker image archive (this can take time)', flush=True)
     with raw.open('rb') as inp, dest.open('wb') as output:
@@ -120,6 +120,37 @@ def make_image(tmp: Path, tag: str, source: str, skip_pull: bool) -> Path:
             shutil.copyfileobj(inp, gz, length=1024*1024)
     raw.unlink()
     return dest
+
+
+
+def build_extension(stage: Path) -> dict:
+    """Build the VS Code installer in the developer tree, bundle only the VSIX."""
+    extension_root = ROOT / 'hiltester-vscode'
+    package_path = extension_root / 'package.json'
+    if not package_path.is_file():
+        raise RuntimeError(f'VS Code extension package.json missing: {package_path}')
+    package = json.loads(package_path.read_text(encoding='utf-8'))
+    extension_version = package.get('version')
+    extension_name = package.get('name')
+    if not extension_version or not extension_name:
+        raise RuntimeError('Extension package.json must contain name and version')
+
+    # npm installs as npm.cmd on Windows, and normally as npm on Linux/macOS.
+    npm = shutil.which('npm.cmd') if os.name == 'nt' else shutil.which('npm')
+    if not npm:
+        raise RuntimeError('npm not found. Install Node.js LTS and reopen the terminal.')
+
+    for args in [('install',), ('run', 'check'), ('run', 'package')]:
+        print(f'[release] Extension: npm {" ".join(args)}', flush=True)
+        subprocess.run([npm, *args], cwd=extension_root, check=True)
+
+    vsix = extension_root / f'{extension_name}-{extension_version}.vsix'
+    if not vsix.is_file() or vsix.stat().st_size == 0:
+        raise RuntimeError(f'Extension packaging succeeded but expected VSIX is missing: {vsix}')
+    copied = stage / vsix.name
+    shutil.copy2(vsix, copied)
+    print(f'[release] Included extension installer: {copied.name}', flush=True)
+    return {'archive': copied.name, 'version': extension_version, 'sha256': sha256(copied)}
 
 
 def main() -> None:
@@ -144,6 +175,8 @@ def main() -> None:
         add_tree(ROOT / 'interface', runtime)
         if (ROOT / 'installation').is_dir():
             add_tree(ROOT / 'installation', stage / 'installation')
+        # Build the VSIX first: fail before expensive Docker export if npm is broken.
+        extension_info = build_extension(stage)
         # Include required runtime assets outside interface if present.
         starter = make_starter(stage)
         tag = 'hiltester-runner:release-' + args.version.lower()
@@ -153,6 +186,7 @@ def main() -> None:
             'schema_version': 1, 'version': args.version, 'comment': args.comment,
             'created_utc': datetime.now(timezone.utc).isoformat(),
             'starter': {'archive': 'starter.tar.gz', 'sha256': sha256(starter)},
+            'vscode_extension': extension_info,
             'runner_image': {'reference': tag, 'archive': 'runner-image.tar.gz',
                              'sha256': sha256(image_archive), 'platform': 'linux/arm64'},
         }
@@ -160,6 +194,9 @@ def main() -> None:
         (stage / 'README.md').write_text(
             '# HILTester release ' + args.version + '\n\n' +
             'Unzip/extract this folder on a PC with Python 3.10+, git, SSH and Tailscale.\n\n' +
+            'VS Code: Open this extracted folder, then Extensions > ... > Install from VSIX...\n' +
+            'Select `' + extension_info['archive'] + '` and reload VS Code.\n' +
+            'Open HILTester: Open Dashboard and select this release folder.\n\n' +
             'Run `python launch.py deploy-test` to provision a new Pi and run the firmware workflow.\n' +
             'Normal `deploy` is available for provisioning without flashing firmware.\n' +
             'For a repeat dev test use `python interface/backend/clean.py --project demo --repo OWNER/REPO --pi-all --reset-progress` first.\n' +

@@ -33,3 +33,15 @@ During the prompts:
 Total system (and repo destruction):
 python interface/backend/clean.py --project demo --total-deprovision --dry-run
 python interface/backend/clean.py --project demo --total-deprovision --github-clean
+
+
+TEST D: release before deploy test
+open docker desktop
+python release.py --version 0.1.0 --comment "Initial offline-image provisioning test"
+
+move generated folder to random location, Run from the *extracted release* folder:
+python interface/backend/clean.py --project demo --repo dprime999/HILStarter --pi-all --github-clean --reset-progress
+python launch.py deploy-test
+
+Fill out info and carry on
+

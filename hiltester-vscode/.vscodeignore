@@ -1,0 +1,4 @@
+.vscode/**
+examples/**
+*.vsix
+node_modules/**
