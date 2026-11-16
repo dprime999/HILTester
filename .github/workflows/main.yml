@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - docker-HILTester
     paths:
       - 'blink/blink.c'
       - 'blink2/Core/Src/main.c'
