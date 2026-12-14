@@ -1,0 +1,112 @@
+name: Flash and Test Thermostat HIL
+
+on:
+  push:
+    branches: [main, docker-HILTester]
+    paths:
+      - 'Host/Hardware/Plant/uart_injector/**'
+      - 'Host/Hardware/DUT/Thermostat2/**'
+      - 'Host/Hardware/TestPC/Test_Thermostat/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hil-hardware-flashing
+  cancel-in-progress: false
+
+# Change project directories and output names here when selecting another Host project.
+# Keep the push path filters above aligned with these directories.
+env:
+  PICO_SDK_PATH: /opt/pico-sdk
+  PLANT_DIR: Host/Hardware/Plant/uart_injector
+  DUT_DIR: Host/Hardware/DUT/Thermostat2
+  PLANT_BINARY: uart_injector.uf2
+  DUT_BINARY: Thermostat2.elf
+  TEST_DIR: Host/Hardware/TestPC/Test_Thermostat
+  PICO_PORT: ${{ vars.PICO_PORT || '/dev/serial/by-id/usb-Raspberry_Pi_Pico_E6614C311B82A631-if00' }}
+  STM32_PORT: ${{ vars.STM32_PORT || '/dev/serial/by-id/usb-STMicroelectronics_STM32_STLink_0669FF564971874967162542-if02' }}
+
+jobs:
+  flash-hardware:
+    runs-on: [self-hosted, hil]
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Build both MCU projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v picotool
+          command -v openocd
+          cmake -S "$PLANT_DIR" -B "$PLANT_DIR/build"
+          cmake --build "$PLANT_DIR/build" -j"$(nproc)"
+          cmake -S "$DUT_DIR" -B "$DUT_DIR/build" \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/$DUT_DIR/cmake/gcc-arm-none-eabi.cmake"
+          cmake --build "$DUT_DIR/build" -j"$(nproc)"
+          test -s "$PLANT_DIR/build/$PLANT_BINARY"
+          test -s "$DUT_DIR/build/$DUT_BINARY"
+
+      - name: Upload compiled firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: thermostat-firmware
+          path: |
+            ${{ env.PLANT_DIR }}/build/${{ env.PLANT_BINARY }}
+            ${{ env.DUT_DIR }}/build/${{ env.DUT_BINARY }}
+          if-no-files-found: error
+
+      - name: Flash Pico
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo picotool reboot -f -u
+          sleep 3
+          sudo picotool load -v -x "$PLANT_DIR/build/$PLANT_BINARY"
+          sleep 3
+
+      - name: Flash STM32
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \
+            -c "program $DUT_DIR/build/$DUT_BINARY verify reset exit"
+
+      - name: Run the three HIL tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p hil-results
+          rc=0
+          (
+            set -euo pipefail
+            /usr/bin/python3 -c 'import pytest, serial'
+            sigrok-cli --version
+            ls -l /dev/serial/by-id/ || true
+            cd "$TEST_DIR"
+            sudo env PICO_PORT="$PICO_PORT" STM32_PORT="$STM32_PORT" \
+              PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest test.py -v -s \
+              -p no:cacheprovider --junitxml="$GITHUB_WORKSPACE/hil-results/junit.xml"
+          ) >hil-results/stdout.log 2>hil-results/stderr.log &
+          pid=$!
+          wait "$pid" || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" hil-results
+          if [[ -d "$TEST_DIR/artifacts" ]]; then
+            sudo chown -R "$(id -u):$(id -g)" "$TEST_DIR/artifacts"
+          fi
+          cat hil-results/stdout.log
+          cat hil-results/stderr.log >&2
+          exit "$rc"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: thermostat-test-results
+          path: |
+            hil-results/
+            ${{ env.TEST_DIR }}/artifacts/
+          if-no-files-found: warn

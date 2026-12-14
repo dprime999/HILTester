@@ -2,130 +2,71 @@ name: Flash Pico and STM32F4
 
 on:
   push:
-    branches:
-      - main
+    branches: [main, docker-HILTester]
     paths:
-      - 'blink/blink.c'
-      - 'blink2/Core/Src/main.c'
-
-  # Also allows you to start it manually from the Actions page.
+      - 'Host/Hardware/Plant/blink/**'
+      - 'Host/Hardware/DUT/blink2/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Prevent two pushes from trying to use the programmers simultaneously.
 concurrency:
   group: hil-hardware-flashing
   cancel-in-progress: false
 
+# Change project directories and output names here when selecting another Host project.
+# Keep the push path filters above aligned with these directories.
+env:
+  PICO_SDK_PATH: /opt/pico-sdk
+  PLANT_DIR: Host/Hardware/Plant/blink
+  DUT_DIR: Host/Hardware/DUT/blink2
+  PLANT_BINARY: blink.uf2
+  DUT_BINARY: blink2.elf
+
 jobs:
   flash-hardware:
-    name: Flash Pico then STM32F4
-
     runs-on: [self-hosted, hil]
-
     timeout-minutes: 15
-
-    env:
-      PICO_SDK_PATH: /opt/pico-sdk
-
     steps:
-      - name: Check out pushed files
+      - name: Check out source
         uses: actions/checkout@v6
 
-      - name: Verify required source files and tools
+      - name: Build both MCU projects
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "Checking firmware source..."
-          test -f "${GITHUB_WORKSPACE}/blink/blink.c"
-          test -f "${GITHUB_WORKSPACE}/blink2/Core/Src/main.c"
-
-          echo "Checking flashing tools..."
           command -v picotool
           command -v openocd
+          cmake -S "$PLANT_DIR" -B "$PLANT_DIR/build"
+          cmake --build "$PLANT_DIR/build" -j"$(nproc)"
+          cmake -S "$DUT_DIR" -B "$DUT_DIR/build" \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/$DUT_DIR/cmake/gcc-arm-none-eabi.cmake"
+          cmake --build "$DUT_DIR/build" -j"$(nproc)"
+          test -s "$PLANT_DIR/build/$PLANT_BINARY"
+          test -s "$DUT_DIR/build/$DUT_BINARY"
 
-          picotool version
-          openocd --version
-
-      - name: Configure and build Pico project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cmake \
-            -S "${GITHUB_WORKSPACE}/blink" \
-            -B "${GITHUB_WORKSPACE}/blink/build"
-
-          cmake \
-            --build "${GITHUB_WORKSPACE}/blink/build" \
-            -j"$(nproc)"
-
-      - name: Configure and build STM32 project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cmake \
-            -S "${GITHUB_WORKSPACE}/blink2" \
-            -B "${GITHUB_WORKSPACE}/blink2/build" \
-            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/blink2/cmake/gcc-arm-none-eabi.cmake"
-
-          cmake \
-            --build "${GITHUB_WORKSPACE}/blink2/build" \
-            -j"$(nproc)"
-
-      - name: Flash Raspberry Pi Pico first
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Rebooting running Pico into BOOTSEL..."
-
-          sudo picotool reboot -f -u
-
-          echo "Waiting for Pico BOOTSEL USB device..."
-          sleep 3
-
-          echo "Flashing Pico with blink.uf2..."
-
-          sudo picotool load \
-            -v \
-            -x \
-            "${GITHUB_WORKSPACE}/blink/build/blink.uf2"
-
-          echo "Pico flashing completed successfully."
-
-      - name: Wait for USB devices to settle
-        shell: bash
-        run: sleep 3
-
-      - name: Flash STM32F4 second
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Flashing STM32F4 with blink2.elf..."
-
-          sudo openocd \
-            -f interface/stlink.cfg \
-            -f target/stm32f4x.cfg \
-            -c "program ${GITHUB_WORKSPACE}/blink2/build/blink2.elf verify reset exit"
-
-          echo "STM32F4 flashing completed successfully."
-
-      - name: Upload All Compiled Firmware to GitHub
+      - name: Upload compiled firmware
         uses: actions/upload-artifact@v4
         with:
           name: compiled-mcu-firmware
           path: |
-            blink/build/blink.uf2
-            blink2/build/blink2.elf
+            ${{ env.PLANT_DIR }}/build/${{ env.PLANT_BINARY }}
+            ${{ env.DUT_DIR }}/build/${{ env.DUT_BINARY }}
+          if-no-files-found: error
 
-      - name: Deployment summary
+      - name: Flash Pico
         shell: bash
         run: |
-          echo "Hardware deployment completed."
+          set -euo pipefail
+          sudo picotool reboot -f -u
+          sleep 3
+          sudo picotool load -v -x "$PLANT_DIR/build/$PLANT_BINARY"
+          sleep 3
 
+      - name: Flash STM32
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \
+            -c "program $DUT_DIR/build/$DUT_BINARY verify reset exit"

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -35,21 +36,45 @@ def step(project: str, name: str, status: str, **details) -> None:
     save_state(project, "run_all_state", state)
 
 
+def duration(seconds: float) -> str:
+    return f"{seconds:.1f}s ({seconds / 60:.2f} min)"
+
+
+@contextmanager
+def stage_timer(project: str, label: str):
+    start = time.monotonic()
+    say(f"[timing] START {label}")
+    try:
+        yield
+    finally:
+        elapsed = round(time.monotonic() - start, 2)
+        state = load_state(project, "run_all_state")
+        state.setdefault("timing_seconds", {})[label] = elapsed
+        save_state(project, "run_all_state", state)
+        say(f"[timing] {label}: {duration(elapsed)}")
+
+
 def run_backend(module: str, args: list[str], *, verbose: bool, project: str) -> dict:
     cmd = [sys.executable, str(ROOT / f"{module}.py"), "--project", project, *args]
     if verbose:
         say("  $ " + " ".join(cmd[:2] + ["--project", project, *args]))
+    started = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     while True:
         try:
             raw_out, raw_err = proc.communicate(timeout=15)
             break
         except subprocess.TimeoutExpired:
-            say(f"  [{module}] still working...")
+            say(f"  [{module}] still working... elapsed {duration(time.monotonic() - started)}")
     out = raw_out.decode("utf-8", errors="replace").strip()
     err = raw_err.decode("utf-8", errors="replace").strip()
     if verbose and err:
         print(err, file=sys.stderr)
+    elif err:
+        # Backend JSON remains on stdout. Show safe timing lines in normal mode.
+        for line in err.splitlines():
+            if line.startswith("[deploy:timing]") or line.startswith("[timing:boot]"):
+                say("  " + line)
     try:
         payload = json.loads(out)
     except ValueError:
@@ -57,6 +82,7 @@ def run_backend(module: str, args: list[str], *, verbose: bool, project: str) ->
     if proc.returncode:
         detail = payload.get("error") or err[-1500:] or out[-1500:]
         raise BackendError(f"{module} failed: {detail}")
+    say(f"[timing] Backend {module}: {duration(time.monotonic() - started)}")
     if verbose and out:
         say(out)
     return payload
@@ -103,7 +129,8 @@ def do_flash(args, project: str, hostname: str, username: str) -> None:
         opts += ["--image", args.os_image]
     say("[USB] Flashing Raspberry Pi OS. Raspberry Pi Imager handles download/write progress.")
     step(project, "usb", "running", device=device)
-    run_backend("boot_provision", opts, verbose=args.verbose, project=project)
+    with stage_timer(project, "USB image flash"):
+        run_backend("boot_provision", opts, verbose=args.verbose, project=project)
     step(project, "usb", "complete", device=device)
     say("[USB] Flash complete. Safely eject the drive, plug it into the Pi, and power on.")
     input("Press Enter after powering on the Pi...")
@@ -385,29 +412,40 @@ def main() -> int:
             say(f"[{stage}] Already completed; skipping (resume)")
             return False
         return True
-    if need_gh and should_run("github"):
-        if args.skip_github_init:
-            verify = ["--repo", repo]
-            if args.branch:
-                verify += ["--branch", args.branch]
-            run_backend("github_backend", verify, verbose=args.verbose, project=project)
-            step(project, "github", "complete", repo=repo, skipped_init=True)
-            say("[GitHub] Existing repository verified (starter upload skipped).")
-        else:
-            do_github(args, project, repo)
-    if need_usb and should_run("usb"):
-        do_flash(args, project, hostname, username)
-    if need_pi:
-        if should_run("network"):
-            network(args, project, hostname, username, wait=True)
-        if not args.skip_hardware and should_run("hardware"):
-            hardware(args, project)
-        if should_run("deploy"):
-            do_deploy(args, project, repo)
-        if mode == "deploy-test" and should_run("test"):
-            do_test(args, project, repo)
-    if need_gh and not args.no_clone:
-        clone_local(args, project, repo)
+    with stage_timer(project, "Workflow execution (includes user handoffs)"):
+        if need_gh and should_run("github"):
+            with stage_timer(project, "GitHub setup"):
+                if args.skip_github_init:
+                    verify = ["--repo", repo]
+                    if args.branch:
+                        verify += ["--branch", args.branch]
+                    run_backend("github_backend", verify, verbose=args.verbose, project=project)
+                    step(project, "github", "complete", repo=repo, skipped_init=True)
+                    say("[GitHub] Existing repository verified (starter upload skipped).")
+                else:
+                    do_github(args, project, repo)
+        if need_usb and should_run("usb"):
+            do_flash(args, project, hostname, username)
+        if need_pi:
+            if should_run("network"):
+                with stage_timer(project, "Wait for Pi network and SSH"):
+                    network(args, project, hostname, username, wait=True)
+            if not args.skip_hardware and should_run("hardware"):
+                with stage_timer(project, "Hardware verification"):
+                    hardware(args, project)
+            if should_run("deploy"):
+                with stage_timer(project, "Deploy GitHub runner"):
+                    do_deploy(args, project, repo)
+            if mode == "deploy-test" and should_run("test"):
+                with stage_timer(project, "Firmware test"):
+                    do_test(args, project, repo)
+        if need_gh and not args.no_clone:
+            with stage_timer(project, "Local clone"):
+                clone_local(args, project, repo)
+    timings = load_state(project, "run_all_state").get("timing_seconds", {})
+    say("\n[timing] --- Provisioning stage summary ---")
+    for label, seconds in timings.items():
+        say(f"[timing] {label}: {duration(seconds)}")
     say("\nHILTester workflow finished. Run state: ~/.hiltester/projects/<project>/run_all_state.json")
     return 0
 

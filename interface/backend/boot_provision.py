@@ -7,10 +7,16 @@ import platform
 import shlex
 import shutil
 import tempfile
+import time
+import sys
 import urllib.request
 from pathlib import Path
 
 from common import BackendError, ensure_project_ssh_key, print_json, run, save_state
+
+def timing(label: str, seconds: float) -> None:
+    print(f"[timing:boot] {label}: {seconds:.1f}s ({seconds / 60:.2f} min)", file=sys.stderr, flush=True)
+
 
 OFFICIAL_IMAGER_REPO = "https://downloads.raspberrypi.com/os_list_imagingutility_v4.json"
 
@@ -242,37 +248,31 @@ def fetch_official_os_catalog(repo_url: str = OFFICIAL_IMAGER_REPO) -> dict:
         raise BackendError(f"unable to fetch Raspberry Pi Imager OS catalog: {exc}") from exc
 
 
-def resolve_os(os_choice: str, repo_url: str = OFFICIAL_IMAGER_REPO) -> dict:
-    aliases = {"latest": "lite-64", "lite": "lite-64", "lite-64": "lite-64"}
-    normalized = aliases.get(os_choice.lower())
-    if normalized != "lite-64":
-        raise BackendError(f"unsupported OS choice: {os_choice}; supported choices: lite-64, latest")
+def resolve_os(
+    os_choice: str,
+    repo_url: str = OFFICIAL_IMAGER_REPO
+) -> dict:
 
-    catalog = fetch_official_os_catalog(repo_url)
-    entries = _flatten_os_items(catalog.get("os_list", []))
-    candidates = []
-    for item in entries:
-        name = str(item.get("name") or "")
-        devices = item.get("devices") or []
-        if name == "Raspberry Pi OS Lite (64-bit)" and "pi5-64bit" in devices:
-            candidates.append(item)
-
-    if not candidates:
-        raise BackendError("official catalog did not contain a Pi 5-compatible Raspberry Pi OS Lite (64-bit) image")
-
-    candidates.sort(key=lambda item: str(item.get("release_date") or ""), reverse=True)
-    chosen = candidates[0]
     return {
-        "choice": normalized,
-        "name": chosen.get("name"),
-        "description": chosen.get("description"),
-        "url": chosen.get("url"),
-        "sha256": chosen.get("image_download_sha256"),
-        "release_date": chosen.get("release_date"),
-        "download_size": chosen.get("image_download_size"),
-        "extract_size": chosen.get("extract_size"),
-        "init_format": chosen.get("init_format"),
-        "devices": chosen.get("devices") or [],
+        "choice": "lite-64",
+        "name": "Raspberry Pi OS Lite (64-bit)",
+        "description": "Pinned HILTester OS - Debian Trixie",
+        "url": (
+            "https://downloads.raspberrypi.com/"
+            "raspios_lite_arm64/images/"
+            "raspios_lite_arm64-2026-10-06/"
+            "2026-10-06-raspios-trixie-arm64-lite.img.xz"
+        ),
+        "sha256": None,
+        "release_date": "2026-10-06",
+        "download_size": 550466056,
+        "extract_size": 3078619136,
+        "init_format": "cloudinit-rpi",
+        "devices": [
+            "pi5-64bit",
+            "pi4-64bit",
+            "pi3-64bit"
+        ],
         "repo_url": repo_url,
     }
 
@@ -334,6 +334,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    started = time.monotonic()
     disks = detect_usb_disks()
     if args.list_disks:
         print_json(disks)
@@ -344,7 +345,9 @@ def main() -> int:
     sha256 = args.sha256
     init_format = None
     if not image:
+        os_start = time.monotonic()
         resolved_os = resolve_os(args.os, args.repo_url)
+        timing("Official OS catalog lookup", time.monotonic() - os_start)
         image = resolved_os["url"]
         sha256 = sha256 or resolved_os.get("sha256")
         init_format = resolved_os.get("init_format")
@@ -460,13 +463,22 @@ def main() -> int:
             cmd += ["--first-run-script", str(first_run_path)]
 
         cmd += [image, args.device]
-        result = _run_imager(cmd)
+        flash_started = time.monotonic()
+        print("[timing:boot] Raspberry Pi Imager started (download + write + verification)", file=sys.stderr, flush=True)
+        try:
+            result = _run_imager(cmd)
+        finally:
+            flash_seconds = time.monotonic() - flash_started
+            timing("Raspberry Pi Imager total", flash_seconds)
         state.update({
+            "timing_seconds": {"imager_total": round(flash_seconds, 2),
+                               "boot_backend_total": round(time.monotonic() - started, 2)},
             "status": "flashed_and_provisioned",
             "imager_returncode": result.returncode,
             "first_boot_provisioning_injected": True,
         })
         save_state(args.project, "boot_state", state)
+        timing("Boot backend total", time.monotonic() - started)
         print_json(state)
     finally:
         if args.keep_provisioning_files:

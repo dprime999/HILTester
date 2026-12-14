@@ -19,7 +19,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent if TOOLS.name.lower() == "release_tools" else TOOLS
 EXCLUDE_DIRS = {'.git', '.venv', 'venv', 'releases', '__pycache__', '.pytest_cache',
                 '.mypy_cache', '.ruff_cache', 'build', 'dist', 'node_modules', '.hiltester',
                 '.idea', '.vscode', 'starter-extracted'}
@@ -63,38 +64,51 @@ def sha256(path: Path) -> str:
     return result.hexdigest()
 
 
+def copy_docker_tools(dest: Path) -> None:
+    source = ROOT / 'Docker_tools'
+    if not source.is_dir():
+        raise RuntimeError(f'Missing Docker tools directory: {source}')
+    if not add_tree(source, dest / 'Docker_tools'):
+        raise RuntimeError(f'Docker tools directory has no packageable files: {source}')
+
+
 def make_starter(tmp: Path) -> Path:
     stage = tmp / 'starter-stage'
     stage.mkdir()
+    # Preserve optional user-facing template extras; root Host and workflows
+    # are authoritative, so stale template/overlay paths cannot override them.
     existing = ROOT / 'starter'
-    if existing.is_dir() and any(p.is_file() for p in existing.rglob('*')):
+    if existing.is_dir():
         add_tree(existing, stage)
-    else:
-        # Build only the user-facing starter, not HILTester developer backends.
-        for name in ('blink', 'blink2'):
-            if (ROOT / name).is_dir():
-                add_tree(ROOT / name, stage / name)
-        for name in ('Dockerfile', 'entrypoint.sh', 'compose.yaml', 'docker-compose.yml',
-                     'docker-compose.yaml', 'compose.yml', 'README.md', '.dockerignore'):
-            f = ROOT / name
-            if f.is_file() and not f.is_symlink():
-                (stage / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(f, stage / name)
-        flow = ROOT / '.github/workflows/main.yml'
-        if flow.is_file():
-            target = stage / '.github/workflows/main.yml'
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(flow, target)
-    # The approved flash trigger overlay is always included.
-    overlay = ROOT / 'starter_overrides/.github/workflows/main.yml'
-    if overlay.is_file():
-        dst = stage / '.github/workflows/main.yml'
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(overlay, dst)
-    if not (stage / '.github/workflows/main.yml').exists():
-        raise RuntimeError('starter main.yml missing; add the starter workflow first')
-    if not any(stage.glob('*')):
-        raise RuntimeError('starter is empty')
+    for name in ('Host', 'blink', 'blink2', 'Docker_tools'):
+        shutil.rmtree(stage / name, ignore_errors=True)
+    host = ROOT / 'Host'
+    required = (
+        'Hardware/Plant/blink/CMakeLists.txt',
+        'Hardware/DUT/blink2/CMakeLists.txt',
+        'Hardware/Plant/uart_injector/CMakeLists.txt',
+        'Hardware/DUT/Thermostat2/CMakeLists.txt',
+        'Hardware/TestPC/Test_Thermostat/test.py',
+    )
+    for name in required:
+        if not (host / name).is_file():
+            raise RuntimeError(f'Missing required Host source: {host / name}')
+    add_tree(host, stage / 'Host')
+    copy_docker_tools(stage)
+    for name in ('Dockerfile', 'entrypoint.sh', 'compose.yaml', 'docker-compose.yml',
+                 'docker-compose.yaml', 'compose.yml', 'README.md', '.dockerignore'):
+        f = ROOT / name
+        if f.is_file() and not f.is_symlink():
+            shutil.copy2(f, stage / name)
+    flows = stage / '.github/workflows'
+    # Only user-facing workflows; never ship the developer image-build action.
+    shutil.rmtree(flows, ignore_errors=True)
+    flows.mkdir(parents=True)
+    for name in ('main.yml', 'flash-thermostat.yml'):
+        source = ROOT / '.github/workflows' / name
+        if not source.is_file():
+            raise RuntimeError(f'Missing starter workflow: {source}')
+        shutil.copy2(source, flows / name)
     archive = tmp / 'starter.tar.gz'
     with tarfile.open(archive, 'w:gz') as tar:
         for f in sorted(stage.rglob('*')):
@@ -123,14 +137,14 @@ def make_image(tmp: Path, tag: str, source: str, skip_pull: bool) -> Path:
 
 
 
-def build_extension(stage: Path) -> dict:
+def build_extension(stage: Path, version: str) -> dict:
     """Build the VS Code installer in the developer tree, bundle only the VSIX."""
     extension_root = ROOT / 'hiltester-vscode'
     package_path = extension_root / 'package.json'
     if not package_path.is_file():
         raise RuntimeError(f'VS Code extension package.json missing: {package_path}')
     package = json.loads(package_path.read_text(encoding='utf-8'))
-    extension_version = package.get('version')
+    extension_version = version
     extension_name = package.get('name')
     if not extension_version or not extension_name:
         raise RuntimeError('Extension package.json must contain name and version')
@@ -139,6 +153,10 @@ def build_extension(stage: Path) -> dict:
     npm = shutil.which('npm.cmd') if os.name == 'nt' else shutil.which('npm')
     if not npm:
         raise RuntimeError('npm not found. Install Node.js LTS and reopen the terminal.')
+
+    # Keep extension package.json and package-lock.json on the release version.
+    subprocess.run([npm, 'version', version, '--no-git-tag-version',
+                    '--allow-same-version'], cwd=extension_root, check=True)
 
     for args in [('install',), ('run', 'check'), ('run', 'package')]:
         print(f'[release] Extension: npm {" ".join(args)}', flush=True)
@@ -175,13 +193,14 @@ def main() -> None:
         add_tree(ROOT / 'interface', runtime)
         if (ROOT / 'installation').is_dir():
             add_tree(ROOT / 'installation', stage / 'installation')
+        copy_docker_tools(stage)
         # Build the VSIX first: fail before expensive Docker export if npm is broken.
-        extension_info = build_extension(stage)
+        extension_info = build_extension(stage, args.version)
         # Include required runtime assets outside interface if present.
         starter = make_starter(stage)
         tag = 'hiltester-runner:release-' + args.version.lower()
         image_archive = make_image(stage, tag, args.image, args.skip_pull)
-        shutil.copy2(ROOT / 'release_launcher.py', stage / 'launch.py')
+        shutil.copy2(TOOLS / 'release_launcher.py', stage / 'launch.py')
         manifest = {
             'schema_version': 1, 'version': args.version, 'comment': args.comment,
             'created_utc': datetime.now(timezone.utc).isoformat(),
@@ -197,6 +216,8 @@ def main() -> None:
             'VS Code: Open this extracted folder, then Extensions > ... > Install from VSIX...\n' +
             'Select `' + extension_info['archive'] + '` and reload VS Code.\n' +
             'Open HILTester: Open Dashboard and select this release folder.\n\n' +
+            'Docker_tools/ contains the Docker build and management files; a copy is also included in the starter archive.\n\n' +
+            'Starter firmware and tests are under Host/Hardware; workflows are main.yml and flash-thermostat.yml.\n\n' +
             'Run `python launch.py deploy-test` to provision a new Pi and run the firmware workflow.\n' +
             'Normal `deploy` is available for provisioning without flashing firmware.\n' +
             'For a repeat dev test use `python interface/backend/clean.py --project demo --repo OWNER/REPO --pi-all --reset-progress` first.\n' +

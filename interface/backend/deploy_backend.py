@@ -15,6 +15,7 @@ import shlex
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -31,6 +32,27 @@ COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-c
 
 def info(stage: str, message: str) -> None:
     print(f"[deploy:{stage}] {message}", file=sys.stderr, flush=True)
+
+
+TIMINGS: dict[str, float] = {}
+
+
+@contextmanager
+def timed(label: str):
+    started = time.monotonic()
+    info("timing", f"START {label}")
+    try:
+        yield
+    finally:
+        elapsed = round(time.monotonic() - started, 2)
+        TIMINGS[label] = elapsed
+        info("timing", f"{label}: {elapsed:.1f}s ({elapsed / 60:.2f} min)")
+
+
+def timing_summary() -> None:
+    info("timing", "Deployment breakdown:")
+    for label, duration in TIMINGS.items():
+        info("timing", f"  {label}: {duration:.1f}s")
 
 
 def parse_repo(value: str) -> str:
@@ -131,6 +153,7 @@ sudo -n bash -se <<'HIL_ROOT_PROVISION'
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
 umask 077
+pi_t0=$SECONDS
 printf '[pi] checking packages\\n'
 if ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v ca-certificates >/dev/null; then
   apt-get update -qq
@@ -148,6 +171,8 @@ if ! docker compose version >/dev/null 2>&1; then
   apt-get update -qq
   apt-get install -y docker-compose-plugin || {{ echo 'Docker Compose plugin installation failed' >&2; exit 4; }}
 fi
+printf '[pi:timing] Package/Docker/Compose checks: %ss\\n' "$((SECONDS - pi_t0))"
+pi_t0=$SECONDS
 printf '[pi] Docker is ready\\n'
 workspace={q(workspace)}
 mkdir -p "$(dirname "$workspace")"
@@ -176,6 +201,8 @@ fi
 unset HIL_GIT_TOKEN
 rm -f "$askpass"
 trap - EXIT
+printf '[pi:timing] Repository sync: %ss\\n' "$((SECONDS - pi_t0))"
+pi_t0=$SECONDS
 printf '[pi] repository synced\\n'
 # Store runtime credentials outside the GitHub checkout. Root-only because the
 # compose configuration must pass GH_TOKEN to the existing entrypoint.
@@ -199,11 +226,14 @@ services:
 HIL_RUNTIME_OVERRIDE
 chmod 600 "$runtime/image-override.yml"
 {locator}
+printf '[pi:timing] Runtime/Compose configuration: %ss\\n' "$((SECONDS - pi_t0))"
+pi_t0=$SECONDS
 printf '[pi] preparing runner image\\n'
 cd "$workspace"
 docker compose --env-file "$runtime/runner.env" -f "$candidate" -f "$runtime/image-override.yml" config --quiet
 {image_action}
 {up_action}
+printf '[pi:timing] Compose image preparation/startup: %ss\\n' "$((SECONDS - pi_t0))"
 printf '[pi] container status\\n'
 docker compose --env-file "$runtime/runner.env" -f "$candidate" -f "$runtime/image-override.yml" ps --format json
 HIL_ROOT_PROVISION
@@ -215,13 +245,17 @@ def load_offline_image(project: str, net: dict, archive: Path, image: str, expec
     if not archive.is_file():
         raise BackendError(f"release Docker image archive missing: {archive}")
     if expected_sha256:
+        hash_started = time.monotonic()
         digest = hashlib.sha256()
         with archive.open("rb") as f:
             for block in iter(lambda: f.read(1024 * 1024), b""):
                 digest.update(block)
+        info("timing", f"Archive SHA-256 verification: {time.monotonic() - hash_started:.1f}s")
         if digest.hexdigest() != expected_sha256:
             raise BackendError("offline image SHA256 mismatch; refusing load")
+    cache_started = time.monotonic()
     check = remote(project, net, "sudo -n docker image inspect " + quoted(image) + " >/dev/null 2>&1 && echo PRESENT || true", timeout=45)
+    info("timing", f"Remote image cache check: {time.monotonic() - cache_started:.1f}s")
     if check.strip() == "PRESENT":
         info("image", "image already cached on Pi; skipping transfer")
         return "cached"
@@ -229,11 +263,13 @@ def load_offline_image(project: str, net: dict, archive: Path, image: str, expec
     cmd = ssh_argv(project, net["tailscale_ip"], net["ssh_user"], int(net.get("ssh_port", 22)),
                    "gzip -dc | sudo -n docker load")
     # Linux/Windows subprocess binary streaming: no file upload or shell pipeline on PC.
+    transfer_started = time.monotonic()
     try:
         with archive.open("rb") as f:
             result = subprocess.run(cmd, stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BackendError(f"offline image transfer failed: {exc}") from exc
+    info("timing", f"SSH transfer + gzip decompression + docker load: {time.monotonic() - transfer_started:.1f}s")
     if result.returncode:
         raise BackendError("offline Docker load failed: " + result.stderr.decode("utf-8", "replace")[-1200:])
     verify = remote(project, net, "sudo -n docker image inspect " + quoted(image) + " >/dev/null && echo READY", timeout=45)
@@ -310,34 +346,46 @@ def main() -> int:
         print_json(state)
         return 0
     try:
-        info("github", "checking repository access and runner registration permissions")
-        metadata = github_api(f"/repos/{repo}", token)
-        branch = branch or metadata.get("default_branch")
-        if not branch:
-            raise BackendError("repository has no default branch; initialize the GitHub starter first")
-        if not BRANCH_RE.fullmatch(branch):
-            raise BackendError("unsupported branch name; provide --branch explicitly")
-        github_api(f"/repos/{repo}/actions/runners/registration-token", token, method="POST")
+        with timed("GitHub API and registration checks"):
+            info("github", "checking repository access and runner registration permissions")
+            metadata = github_api(f"/repos/{repo}", token)
+            branch = branch or metadata.get("default_branch")
+            if not branch:
+                raise BackendError("repository has no default branch; initialize the GitHub starter first")
+            if not BRANCH_RE.fullmatch(branch):
+                raise BackendError("unsupported branch name; provide --branch explicitly")
+            github_api(f"/repos/{repo}/actions/runners/registration-token", token, method="POST")
         state["branch"] = branch
         state["status"] = "deploying"
         save_state(args.project, "deploy_state", state)
         info("ssh", "installing/verifying Docker and downloading project on Pi")
         if args.image_archive:
             # Docker must exist before `docker load` is available.
-            remote(project, net, "sudo -n bash -se <<'HIL_BOOTSTRAP_DOCKER'\nset -euo pipefail\nif ! command -v docker >/dev/null; then curl -fsSL https://get.docker.com -o /tmp/hiltester-docker.sh; sh /tmp/hiltester-docker.sh; rm -f /tmp/hiltester-docker.sh; fi\nsystemctl enable --now docker\ndocker info >/dev/null\nHIL_BOOTSTRAP_DOCKER", timeout=1200)
-            state["image_source"] = load_offline_image(project, net, Path(args.image_archive), args.image, args.image_sha256)
+            with timed("Install/verify Docker on Pi"):
+                remote(project, net, "sudo -n bash -se <<'HIL_BOOTSTRAP_DOCKER'\nset -euo pipefail\nif ! command -v docker >/dev/null; then curl -fsSL https://get.docker.com -o /tmp/hiltester-docker.sh; sh /tmp/hiltester-docker.sh; rm -f /tmp/hiltester-docker.sh; fi\nsystemctl enable --now docker\ndocker info >/dev/null\nHIL_BOOTSTRAP_DOCKER", timeout=1200)
+            with timed("Verify and transfer offline image"):
+                state["image_source"] = load_offline_image(project, net, Path(args.image_archive), args.image, args.image_sha256)
         script = provision_script(repo, branch, args.image, name, labels, token, args.compose_file, workspace, offline=bool(args.image_archive))
-        output = remote(args.project, net, script, timeout=1800, secret=token)
+        with timed("Pi repo sync, Compose configuration and startup"):
+            output = remote(args.project, net, script, timeout=1800, secret=token)
+        for line in output.splitlines():
+            if line.startswith("[pi:timing]"):
+                info("timing", line)
         state["results"].append({"stage": "pi_deploy", "stdout_tail": output[-1200:]})
         save_state(args.project, "deploy_state", state)
         info("runner", "waiting for GitHub to report runner online")
-        runner = check_runner(args.project, net, repo, token, name, max(5, args.wait_seconds))
+        with timed("Wait for runner online"):
+            runner = check_runner(args.project, net, repo, token, name, max(5, args.wait_seconds))
         state["runner"] = runner
+        state["timing_seconds"] = dict(TIMINGS)
         state["status"] = "success"
         save_state(args.project, "deploy_state", state)
+        timing_summary()
         print_json(state)
         return 0
     except BackendError as exc:
+        timing_summary()
+        state["timing_seconds"] = dict(TIMINGS)
         state["status"] = "error"
         state["error"] = str(exc).replace(token, "[REDACTED]") if token else str(exc)
         save_state(args.project, "deploy_state", state)

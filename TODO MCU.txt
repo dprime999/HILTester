@@ -1,10 +1,12 @@
 TODO:
+readme(update it with quickstart flows. descriptions, how to use and modify to use as testpc/adding testable files).
 
-Drivers for usb/uart, i2c, including their respective read and writes, buffers etc
-Register file
+Pytest file on Pi5, next to firmware files. runs tests 1 and 2. Pyserial converion to get signals to UART sends over usb to pico
+Sigrok file and analyzer pic of fault injection (triggered on pytest fails, artifact posted to ARTifacts folder)
+Pico (USB uart to profile match to uart out (normal,fault))
+STM32(Uart in from pico, Prcoesses uart stream into output over uart through usb, include fault behavior. VCP uart outputs, each an rtos task )
 
-Main, using send and recv to do stuff
+New GIthub Actions (checkout testenv dir, flash firmware on push of any testenv dir file. use previous blink test, then run test on self hosted (pi needs neccesary files))
+New Github Actions(dev) (on push of tag (or release tools), make release and upload to releases section.)
 
-send and recv calling the dirver code,
-
-for pico, main, fault injection example, drivers/r/w's for understanding commsRUST?
+Big test (integrate with extension (local button press runs actions/pytest), fresh download and run test, and stop project here)
