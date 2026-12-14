@@ -7,10 +7,7 @@ on:
     branches:
       - main
     paths:
-      - "Dockerfile"
-      - "entrypoint.sh"
-      - "docker-compose.yml"
-      - ".github/workflows/build-hil-docker.yml"
+      - 'Docker_tools/**'
 
   # Also allow rebuilding it manually from the GitHub Actions page.
   workflow_dispatch:
@@ -48,8 +45,8 @@ jobs:
       - name: Build and publish ARM64 HIL image
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: ./Dockerfile
+          context: ./Docker_tools
+          file: ./Docker_tools/Dockerfile
           platforms: linux/arm64
           push: true
           tags: |
