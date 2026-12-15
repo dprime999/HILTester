@@ -23,7 +23,7 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent if TOOLS.name.lower() == "release_tools" else TOOLS
 EXCLUDE_DIRS = {'.git', '.venv', 'venv', 'releases', '__pycache__', '.pytest_cache',
                 '.mypy_cache', '.ruff_cache', 'build', 'dist', 'node_modules', '.hiltester',
-                '.idea', '.vscode', 'starter-extracted'}
+                '.idea', '.vscode', 'starter-extracted', 'Docker_tools'}
 EXCLUDE_FILES = {'.env', '.env.local', 'credentials.json', 'secrets.json', 'id_ed25519',
                  'id_rsa', 'known_hosts', 'runner.env', 'starter.tar.gz'}
 EXCLUDE_PATTERNS = ('*.pem', '*.key', '*.p12', '*.pfx', '*.pyc', '*.log', '*.uf2',
@@ -64,14 +64,6 @@ def sha256(path: Path) -> str:
     return result.hexdigest()
 
 
-def copy_docker_tools(dest: Path) -> None:
-    source = ROOT / 'Docker_tools'
-    if not source.is_dir():
-        raise RuntimeError(f'Missing Docker tools directory: {source}')
-    if not add_tree(source, dest / 'Docker_tools'):
-        raise RuntimeError(f'Docker tools directory has no packageable files: {source}')
-
-
 def make_starter(tmp: Path) -> Path:
     stage = tmp / 'starter-stage'
     stage.mkdir()
@@ -94,7 +86,6 @@ def make_starter(tmp: Path) -> Path:
         if not (host / name).is_file():
             raise RuntimeError(f'Missing required Host source: {host / name}')
     add_tree(host, stage / 'Host')
-    copy_docker_tools(stage)
     for name in ('Dockerfile', 'entrypoint.sh', 'compose.yaml', 'docker-compose.yml',
                  'docker-compose.yaml', 'compose.yml', 'README.md', '.dockerignore'):
         f = ROOT / name
@@ -193,7 +184,6 @@ def main() -> None:
         add_tree(ROOT / 'interface', runtime)
         if (ROOT / 'installation').is_dir():
             add_tree(ROOT / 'installation', stage / 'installation')
-        copy_docker_tools(stage)
         # Build the VSIX first: fail before expensive Docker export if npm is broken.
         extension_info = build_extension(stage, args.version)
         # Include required runtime assets outside interface if present.
@@ -216,7 +206,6 @@ def main() -> None:
             'VS Code: Open this extracted folder, then Extensions > ... > Install from VSIX...\n' +
             'Select `' + extension_info['archive'] + '` and reload VS Code.\n' +
             'Open HILTester: Open Dashboard and select this release folder.\n\n' +
-            'Docker_tools/ contains the Docker build and management files; a copy is also included in the starter archive.\n\n' +
             'Starter firmware and tests are under Host/Hardware; workflows are main.yml and flash-thermostat.yml.\n\n' +
             'Run `python launch.py deploy-test` to provision a new Pi and run the firmware workflow.\n' +
             'Normal `deploy` is available for provisioning without flashing firmware.\n' +

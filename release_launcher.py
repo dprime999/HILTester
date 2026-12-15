@@ -9,7 +9,6 @@ def main():
     root = Path(__file__).resolve().parent
     if not (root / 'release.json').is_file():
         raise SystemExit('release.json missing; launch from an extracted HILTester release folder')
-    # Docker_tools is distributed for manual Docker management.
     # The backend consumes the archive; do not extract it into the release folder.
     if len(sys.argv) > 1 and sys.argv[1] in ('deploy', 'deploy-test') and '--help' not in sys.argv:
         if not (root / 'starter.tar.gz').is_file():

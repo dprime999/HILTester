@@ -2,7 +2,7 @@
   "name": "hiltester-vscode",
   "displayName": "HILTester",
   "description": "Release-first VS Code frontend for interactive HILTester launch.py provisioning, GitHub Actions and cleanup.",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "publisher": "hiltester-local",
   "license": "MIT",
   "engines": {

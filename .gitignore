@@ -44,3 +44,5 @@ releases/
 # Environment and local settings
 /hiltester-vscode/.env
 /hiltester-vscode/.env.*
+
+*.zip
