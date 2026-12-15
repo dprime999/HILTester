@@ -123,7 +123,12 @@ def start_recording(name="capture"):
   _start_epoch = time.monotonic()
   with (ARTIFACTS_DIR / f"{name}-sigrok-stderr.log").open("w") as err:
     _capture_process = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=err, text=True, bufsize=1
+      cmd,
+      stdin=subprocess.PIPE,
+      stdout=subprocess.PIPE,
+      stderr=err,
+      text=True,
+      bufsize=1
     )
 
   _reader_thread = threading.Thread(

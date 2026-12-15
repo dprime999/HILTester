@@ -75,6 +75,31 @@ jobs:
           sudo openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \
             -c "program $DUT_DIR/build/$DUT_BINARY verify reset exit"
 
+      - name: Initialize logic analyzer permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          device=$(lsusb -d 0925:3881 | head -n 1)
+
+          if [ -z "$device" ]; then
+            echo "::error::Logic analyzer not detected"
+            exit 1
+          fi
+
+          bus=$(echo "$device" | awk '{print $2}')
+          dev=$(echo "$device" | awk '{print $4}' | tr -d ':')
+
+          usb_path="/dev/bus/usb/$bus/$dev"
+
+          echo "Granting analyzer access: $usb_path"
+          sudo -n chmod 666 "$usb_path"
+
+          sigrok-cli -d fx2lafw --scan
+          sigrok-cli -d fx2lafw --samples 100
+
+          echo "Logic analyzer initialized."
+
       - name: Run the three HIL tests
         shell: bash
         run: |
